@@ -84,13 +84,13 @@ streamlit run app.py
 Your web browser should automatically open a new tab with the application running. If not, open your browser and navigate to the "Local URL" displayed in your terminal (usually `http://localhost:8501`).
 
 
-## 🌐 API Dependency
+##  API Dependency
 
 This is a client-side application and is entirely dependent on the **Swecha Corpus API** being available at the configured `API_BASE_URL`. If the API is down or changes its endpoints, this application may not function correctly.
 
 ---
 
-## 💡 Future Improvements
+##  Future Improvements
 
 - [ ] Implement a user registration workflow.
 - [ ] Add a "My Contributions" page to view a user's past submissions.
