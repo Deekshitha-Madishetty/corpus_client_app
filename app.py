@@ -1,14 +1,15 @@
 import streamlit as st
 import requests
 import uuid
-import json
-import math
+from datetime import datetime
 
-# --- Configuration and Helper Functions (No changes here) ---
+# --- Configuration ---
 API_BASE_URL = "https://api.corpus.swecha.org/api/v1"
 
+# --- API Helper Functions ---
+
 def login_user(phone, password):
-    # ... (same as before)
+    """Logs in and returns the token and user data."""
     try:
         response = requests.post(f"{API_BASE_URL}/auth/login", json={"phone": phone, "password": password})
         response.raise_for_status()
@@ -20,11 +21,11 @@ def login_user(phone, password):
         user_data = user_response.json()
         return token, user_data
     except Exception:
-        st.error(f"Login failed. Please check your credentials.")
+        st.error("Login failed. Please check your credentials.")
         return None, None
 
 def get_categories(token):
-    # ... (same as before)
+    """Fetches the list of categories."""
     try:
         headers = {"Authorization": f"Bearer {token}"}
         response = requests.get(f"{API_BASE_URL}/categories/", headers=headers)
@@ -34,59 +35,67 @@ def get_categories(token):
         st.error("Could not load categories.")
         return []
 
-# ===================================================================
-# UPGRADED CHUNK UPLOAD FUNCTION
-# ===================================================================
-def upload_file_in_chunks(token, upload_uuid, file):
-    """Breaks a file into chunks and uploads them one by one."""
+def get_user_contributions(token, user_id):
+    """Fetch contributions + stats for a user."""
+    headers = {"Authorization": f"Bearer {token}"}
+    stats = {
+        "text": {"count": 0, "duration": 0},
+        "image": {"count": 0, "duration": 0},
+        "audio": {"count": 0, "duration": 0},
+        "video": {"count": 0, "duration": 0}
+    }
+    all_contributions = []
+
     try:
-        headers = {"Authorization": f"Bearer {token}"}
-        
-        # Read the entire file into memory
-        file_bytes = file.read()
-        file_size = len(file_bytes)
-        
-        # Define the chunk size (e.g., 5MB)
-        chunk_size = 5 * 1024 * 1024 
-        total_chunks = math.ceil(file_size / chunk_size)
-        
-        st.info(f"Uploading '{file.name}' ({file_size / (1024*1024):.2f} MB) in {total_chunks} chunk(s)...")
-        progress_bar = st.progress(0)
+        response = requests.get(f"{API_BASE_URL}/users/{user_id}/contributions", headers=headers)
+        response.raise_for_status()
+        data = response.json()
 
-        for i in range(total_chunks):
-            # Get the chunk of data
-            start = i * chunk_size
-            end = start + chunk_size
-            chunk_data = file_bytes[start:end]
-            
-            # Prepare the request for this specific chunk
-            files = {'chunk': (file.name, chunk_data, file.type)}
-            data = {
-                "upload_uuid": upload_uuid,
-                "chunk_index": i,
-                "total_chunks": total_chunks,
-                "filename": file.name,
-            }
+        # Counts
+        counts = data["contributions_by_media_type"]
+        stats["text"]["count"] = counts["text"]
+        stats["image"]["count"] = counts["image"]
+        stats["audio"]["count"] = counts["audio"]
+        stats["video"]["count"] = counts["video"]
 
-            response = requests.post(f"{API_BASE_URL}/records/upload/chunk", headers=headers, data=data, files=files)
-            response.raise_for_status()
-            
-            # Update the progress bar
-            progress_bar.progress((i + 1) / total_chunks)
+        # Durations
+        stats["audio"]["duration"] = data.get("audio_duration", 0)
+        stats["video"]["duration"] = data.get("video_duration", 0)
 
-        st.success(f"All {total_chunks} chunks for '{file.name}' uploaded successfully.")
-        return True # Return True on success
+        # Flatten contributions
+        for media in ["audio_contributions","video_contributions","text_contributions","image_contributions"]:
+            if data.get(media):
+                all_contributions.extend(data[media])
 
     except Exception as e:
-        st.error(f"File Chunk Upload failed for {file.name}: {e}")
-        return False
+        st.error(f"Error loading contributions: {e}")
 
+    return stats, all_contributions
 
-def finalize_record(token, record_data):
-    # ... (same as before)
+def upload_chunk(token, upload_uuid, file):
+    """Uploads a single file chunk."""
     try:
         headers = {"Authorization": f"Bearer {token}"}
-        response = requests.post(f"{API_BASE_URL}/records/", headers=headers, json=record_data)
+        files = {'chunk': (file.name, file.getvalue(), file.type)}
+        data = {
+            "upload_uuid": upload_uuid,
+            "chunk_index": 0,
+            "total_chunks": 1,
+            "filename": file.name
+        }
+        response = requests.post(f"{API_BASE_URL}/records/upload/chunk", headers=headers, data=data, files=files)
+        response.raise_for_status()
+        st.info(f"Chunk for '{file.name}' uploaded successfully.")
+        return response.json()
+    except Exception as e:
+        st.error(f"File Chunk Upload failed: {e}")
+        return None
+
+def finalize_record(token, record_data):
+    """Finalize chunk upload and create a record."""
+    try:
+        headers = {"Authorization": f"Bearer {token}"}
+        response = requests.post(f"{API_BASE_URL}/records/upload", headers=headers, data=record_data)
         response.raise_for_status()
         st.info(f"Finalizing record for: {record_data['filename']}")
         return response.json()
@@ -94,14 +103,14 @@ def finalize_record(token, record_data):
         st.error(f"Finalization failed for {record_data['filename']}: {e}")
         return None
 
-# --- Streamlit Session State and Login Page (No changes here) ---
-if 'logged_in' not in st.session_state:
-    st.session_state['logged_in'] = False
-if 'page' not in st.session_state:
-    st.session_state['page'] = 'Home'
 
+# --- Streamlit Session State ---
+if 'logged_in' not in st.session_state: st.session_state['logged_in'] = False
+if 'page' not in st.session_state: st.session_state['page'] = 'Home'
+
+
+# --- PAGE 1: LOGIN ---
 def show_login_page():
-    # ... (same as before)
     st.title("Community Data Collection Platform")
     st.write("Please log in to contribute.")
     with st.form("login_form"):
@@ -111,123 +120,152 @@ def show_login_page():
         if submitted:
             token, user = login_user(phone, password)
             if token and user:
-                st.session_state['logged_in'] = True
-                st.session_state['token'] = token
-                st.session_state['user'] = user
-                st.session_state['page'] = 'Home'
+                st.session_state.update({'logged_in': True, 'token': token, 'user': user, 'page': 'My Profile'})
                 st.rerun()
 
-# --- NEW CONTRIBUTION PAGE (Updated Logic) ---
+
+# --- PAGE 2: NEW CONTRIBUTION ---
 def show_contribution_page():
-    st.title("📝 New Contribution")
-    st.write("Fill out the form below to add new data to the collection.")
-
-    token = st.session_state['token']
-    categories = get_categories(token)
-    if not categories:
-        st.warning("Could not load categories. Please try again later.")
-        return
-
-    category_options = {cat['name']: cat['id'] for cat in categories}
-    release_rights_map = { "This work is created by me...": "creator", "I have permission...": "family_or_friend", "I downloaded this...": "downloaded" }
-    language_map = { "English": "english", "Telugu": "telugu", "Hindi": "hindi", "Tamil": "tamil" }
-
+    st.title("📤 Upload Content")
+    st.write("Choose how you'd like to contribute.")
+    
     with st.form("content_form"):
-        st.subheader("Content Details")
-        title = st.text_input("Content Title *")
-        short_desc = st.text_area("Short Description *")
-        detailed_content = st.text_area("Detailed Content / Transcript *", height=200)
-        
-        st.subheader("Classification")
-        category_name = st.selectbox("Category *", options=list(category_options.keys()))
-        language_ui = st.selectbox("Language *", options=list(language_map.keys()))
-        release_rights_ui = st.radio("Release Rights *", options=list(release_rights_map.keys()))
+        title = st.text_input("Title *")
+        description = st.text_area("Description *", help="Provide a detailed description (minimum 32 characters)")
+        uploaded_file = st.file_uploader("Upload Your File", type=['mp4','mov','png','jpg','jpeg','mp3','wav','aac'])
 
-        st.subheader("Media Files *")
-        uploaded_files = st.file_uploader("Upload one or more files", accept_multiple_files=True)
-        
+        # ✅ Ask for Language
+        language = st.selectbox(
+            "Language *",
+            ["assamese","bengali","bodo","dogri","gujarati","hindi","kannada",
+             "kashmiri","konkani","maithili","malayalam","marathi","meitei",
+             "nepali","odia","punjabi","sanskrit","santali","sindhi",
+             "tamil","telugu","urdu"]
+        )
+
+        # ✅ Ask for Rights
+        release_rights = st.selectbox(
+            "Release Rights *",
+            ["creator","family_or_friend","downloaded","NA"]
+        )
+
         submitted = st.form_submit_button("Submit Contribution")
 
         if submitted:
-            if not all([title, short_desc, detailed_content, category_name, uploaded_files]):
-                st.warning("Please fill out all required fields and select at least one file.")
+            if not all([title, description, uploaded_file]):
+                st.warning("Please provide a title, description, and select a file.")
+            elif len(description) < 32:
+                st.warning("Description must be at least 32 characters long.")
             else:
-                successful_uploads = 0
-                for file in uploaded_files:
-                    st.write(f"--- Starting upload for {file.name} ---")
+                with st.spinner(f"Processing '{uploaded_file.name}'..."):
+                    token = st.session_state['token']
+                    categories = get_categories(token)
+                    if not categories:
+                        st.error("Cannot proceed: Failed to load categories.")
+                        return
+                    default_category_id = categories[0]['id']
+
                     upload_uuid = str(uuid.uuid4())
+                    chunk_response = upload_chunk(token, upload_uuid, uploaded_file)
                     
-                    # STEP 1: Upload the file using the new chunking function
-                    is_chunk_upload_successful = upload_file_in_chunks(token, upload_uuid, file)
-                    
-                    if is_chunk_upload_successful:
-                        # STEP 2: Finalize the record
-                        combined_description = f"Short Description: {short_desc}\nDetailed Content: {detailed_content}"
-                        file_size = file.tell()
-                        file.seek(0) # Reset file pointer after reading
-                        total_chunks = math.ceil(file_size / (5 * 1024 * 1024))
-                        
+                    if chunk_response:
                         record_data = {
-                            "title": title, "description": combined_description, "content": detailed_content,
-                            "category_id": category_options[category_name],
+                            "title": title,
+                            "description": description,
+                            "category_id": default_category_id,
                             "user_id": st.session_state['user']['id'],
-                            "upload_uuid": upload_uuid, "filename": file.name,
-                            "media_type": file.type.split('/')[0], "total_chunks": total_chunks,
-                            "language": language_map.get(language_ui),
-                            "release_rights": release_rights_map.get(release_rights_ui),
+                            "upload_uuid": upload_uuid,
+                            "filename": uploaded_file.name,
+                            "media_type": uploaded_file.type.split('/')[0],
+                            "total_chunks": 1,
+                            "language": language,
+                            "release_rights": release_rights,
+                            "use_uid_filename": False
                         }
+                        
                         final_response = finalize_record(token, record_data)
                         if final_response:
-                            successful_uploads += 1
-                
-                if successful_uploads > 0:
-                    st.success(f"{successful_uploads} file(s) submitted successfully!")
-                    st.balloons()
-                else:
-                    st.error("Submission failed. Please check the messages above and try again.")
+                            st.success("Contribution submitted successfully!")
+                            st.balloons()
 
-# --- Home, Profile, and Main App Router (No changes needed here) ---
-def show_home_page():
-    # ... (same as before)
-    st.title("🏠 Home")
-    st.write(f"Welcome back, **{st.session_state['user'].get('name', 'Contributor')}**!")
-    st.markdown("---")
-    st.subheader("About this Platform")
-    st.write("""
-    This platform is a collaborative space for collecting and organizing diverse data. 
-    Your contributions help build a rich, multilingual corpus that can be used for research, training, and cultural preservation.
-    """)
 
+# --- PAGE 3: MY PROFILE ---
 def show_profile_page():
-    # ... (same as before)
     st.title("👤 My Profile")
-    user_data = st.session_state.get('user')
-    if user_data:
-        st.subheader("Your Information")
-        st.text_input("Name", value=user_data.get('name'), disabled=True)
-        st.text_input("Email", value=user_data.get('email'), disabled=True)
-        st.text_input("Phone Number", value=user_data.get('phone'), disabled=True)
-        st.text_input("Location / Place", value=user_data.get('place'), disabled=True)
-        st.info("User profile editing is not yet available through this API.")
+    user = st.session_state.get('user')
+    token = st.session_state.get('token')
 
+    if not user or not token:
+        st.warning("Could not load user data. Please log in again.")
+        return
+
+    # User info
+    st.markdown(f"**{user.get('name', 'User Name')}**")
+    st.caption(f"@{user.get('id')}")
+    st.success("Active")
+
+    st.header("PROFILE INFORMATION")
+    email = user.get('email', 'N/A')
+    phone = user.get('phone', 'N/A')
+    st.text_input("EMAIL", value=f"{email[:2]}***********{email.split('@')[1] if '@' in email else ''}", disabled=True, key="email_prof")
+    st.text_input("PHONE", value=f"{phone[:3]}******{phone[-2:]}", disabled=True, key="phone_prof")
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        st.text_input("GENDER", value=user.get('gender', 'Not specified'), disabled=True, key="gender_prof")
+        st.text_input("LOCATION", value=user.get('place', 'Not specified'), disabled=True, key="loc_prof")
+    with col2:
+        dob = user.get('date_of_birth', 'Not specified')
+        st.text_input("DATE OF BIRTH", value=dob, disabled=True, key="dob_prof")
+
+    st.markdown("---")
+
+    # Contributions
+    st.header("Contributions by Media Type")
+    with st.spinner("Loading your contribution stats..."):
+        stats, contributions = get_user_contributions(token, user['id'])
+
+    col1, col2, col3, col4 = st.columns(4)
+    with col1: st.metric("Text Contributions", stats['text']['count'])
+    with col2: st.metric("Image Contributions", stats['image']['count'])
+    with col3: st.metric("Audio Contributions", stats['audio']['count'], f"{stats['audio']['duration']/3600:.1f} hours")
+    with col4: st.metric("Video Contributions", stats['video']['count'], f"{stats['video']['duration']/3600:.1f} hours")
+    
+    st.metric("Total Contributions", len(contributions))
+    
+    st.header("MY CONTRIBUTIONS")
+    
+    if not contributions:
+        st.info("You haven't made any contributions yet.")
+    else:
+        for c in contributions:
+            with st.container(border=True):
+                st.markdown(f"**{c.get('title', 'No Title')}** (`{c.get('id')}`)")
+                st.caption(f"Category: {c.get('category_id')} | Media: {c.get('media_type','')} | Reviewed: {c.get('reviewed')}")
+                st.markdown("---")
+
+
+# --- Main Router ---
 def main_app():
     with st.sidebar:
-        st.subheader(f"Welcome, {st.session_state['user'].get('name', 'User')}!")
-        page_options = ["Home", "New Contribution", "My Profile"]
-        page = st.radio("Navigation", page_options)
+        user_name = st.session_state.get('user', {}).get('name', 'User')
+        st.subheader(f"Welcome, {user_name}!")
+        
+        page_options = {"My Profile": "👤","New Contribution": "📤"}
+        page = st.radio("Navigation", list(page_options.keys()), format_func=lambda x: f"{page_options[x]} {x}")
         st.session_state['page'] = page
+
         if st.button("Logout"):
             st.session_state.clear()
             st.rerun()
-
-    if st.session_state['page'] == 'Home':
-        show_home_page()
-    elif st.session_state['page'] == 'New Contribution':
+            
+    if st.session_state['page'] == 'New Contribution':
         show_contribution_page()
     elif st.session_state['page'] == 'My Profile':
         show_profile_page()
 
-# --- Main Execution Block ---
+
+# --- Main Execution ---
 if st.session_state.get('logged_in', False):
     main_app()
 else:
